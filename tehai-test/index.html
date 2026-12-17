@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-92PdGqUyDWQJzBBdKiTD/tb3unCVoSnhs6sdXYN48mc='; style-src 'sha256-VEr0hzZIuYhapTBXTmDxpVtzzLmuuiahOUk1seEo5L8='; frame-src https://script.google.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ZVsYOmJhB7oyXBYGRNgOr588I9FgYwUmkx6WFqTLLzo='; style-src 'sha256-VEr0hzZIuYhapTBXTmDxpVtzzLmuuiahOUk1seEo5L8='; frame-src https://script.google.com; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -36,6 +36,11 @@
   var FRAME_ORIGIN = /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/;
   var TOKEN_KEY = STORE + ":token";
   var TICKET_KEY = STORE + ":ticket";
+  // 出来事の記録(種類の符号だけ。値は入れない)。次に開く時に iframe のアドレスの &ediag= でサーバーへ渡し、サーバーは決まった語の一覧に照らして記録する(src/server/EntryDiag.ts)。
+  var DIAG_KEY = STORE + ":diag";
+  var DIAG_CODE = /^[a-z][a-z0-9]$/;
+  var DIAG_MAX = 12;
+  var diag = [];
 
   function read(key) {
     try {
@@ -50,9 +55,39 @@
     try {
       if (value === null) window.localStorage.removeItem(key);
       else window.localStorage.setItem(key, value);
+      return window.localStorage.getItem(key) === value;
     } catch (err) {
-      return;
+      return false;
     }
+  }
+
+  function storageWorks() {
+    var key = STORE + ":probe";
+    var ok = write(key, "1");
+    write(key, null);
+    return ok;
+  }
+
+  // 前に開いた時の出来事。読んだら消す(次の回は、この回の出来事だけを渡す)。
+  function takeLastDiag() {
+    var codes = [];
+    try {
+      var value = window.localStorage.getItem(DIAG_KEY);
+      window.localStorage.removeItem(DIAG_KEY);
+      if (typeof value !== "string" || value === "") return ["p0"];
+      value.split(".").forEach(function (code) {
+        if (DIAG_CODE.test(code) && codes.indexOf(code) < 0 && codes.length < DIAG_MAX) codes.push(code);
+      });
+    } catch (err) {
+      return ["p0"];
+    }
+    return codes.length > 0 ? codes : ["p0"];
+  }
+
+  function note(code) {
+    if (diag.indexOf(code) >= 0 || diag.length >= DIAG_MAX) return;
+    diag.push(code);
+    write(DIAG_KEY, diag.join("."));
   }
 
   // #t= はアドレスに残す。iPhone の「ホーム画面に追加」はその時のアドレスをアイコンにし、アイコンの保存は Safari と別のため、
@@ -78,6 +113,8 @@
     return false;
   }
 
+  var lastDiag = takeLastDiag();
+  var fromAddress = /^#t=[0-9a-f]{64}$/.test(window.location.hash || "");
   var token = chooseToken();
   if (token === null || !/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(EXEC_URL) || !/^[a-z0-9-]+$/.test(STORE)) {
     document.getElementById("empty").hidden = false;
@@ -85,6 +122,7 @@
   }
   var ticket = read(TICKET_KEY);
   var page = EXEC_URL + "?page=arrangement&atoken=" + token;
+  var nowDiag = [fromAddress ? "ta" : "ts", ticket ? "kk" : "kn", storageWorks() ? "sp" : "sx"];
   var stuck = document.getElementById("stuck");
   document.getElementById("stuckLink").setAttribute("href", page);
   var stuckTimer = window.setTimeout(function () {
@@ -94,21 +132,21 @@
   frame.id = "frame";
   frame.title = document.title;
   window.addEventListener("message", function (event) {
-    if (!FRAME_ORIGIN.test(String(event.origin))) return;
-    if (!cameFrom(frame, event.source)) return;
+    if (!FRAME_ORIGIN.test(String(event.origin))) return note("xo");
+    if (!cameFrom(frame, event.source)) return note("xc");
     var data = event.data;
-    if (!data || typeof data !== "object") return;
+    if (!data || typeof data !== "object") return note("xy");
     if (data.type === READY_MESSAGE) {
       window.clearTimeout(stuckTimer);
       stuck.hidden = true;
-      return;
+      return note("pr");
     }
-    if (data.type !== TICKET_MESSAGE) return;
-    if (typeof data.ticket !== "string" || !HEX64.test(data.ticket)) return;
-    if (read(TOKEN_KEY) !== token) return;
-    write(TICKET_KEY, data.ticket);
+    if (data.type !== TICKET_MESSAGE) return note("xy");
+    if (typeof data.ticket !== "string" || !HEX64.test(data.ticket)) return note("xk");
+    if (read(TOKEN_KEY) !== token) return note("xt");
+    note(write(TICKET_KEY, data.ticket) ? "pw" : "pf");
   });
-  frame.src = page + (ticket ? "&aticket=" + ticket : "");
+  frame.src = page + (ticket ? "&aticket=" + ticket : "") + "&ediag=" + nowDiag.concat(lastDiag).join(".");
   document.body.appendChild(frame);
 })();
 </script>
