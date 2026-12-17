@@ -2,27 +2,37 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-92PdGqUyDWQJzBBdKiTD/tb3unCVoSnhs6sdXYN48mc='; style-src 'sha256-VEr0hzZIuYhapTBXTmDxpVtzzLmuuiahOUk1seEo5L8='; frame-src https://script.google.com; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="手配管理(検証用の試し)">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
+<meta name="tehai-entry" data-exec="https://script.google.com/macros/s/AKfycbwsoANxy7-t6Tup0O7iNcXLBEWJniD_9lA_NEfmS1ScHRlBwhzXMJtbf5K7wxRJVUOokQ/exec" data-store="tehai-test">
 <title>手配管理(検証用の試し)</title>
 <style>
   html, body { margin: 0; height: 100%; background: #fff; }
   #frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
   #empty { font-family: sans-serif; padding: 24px; color: #333; }
+  #stuck { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1; margin: 0; padding: 16px; background: #fff8e1; border-top: 1px solid #e0c060; font-family: sans-serif; text-align: center; }
+  #stuck a { color: #0b57d0; font-size: 18px; }
 </style>
 </head>
 <body>
 <p id="empty" hidden>このページは専用のリンクから開いてください。</p>
+<p id="stuck" hidden><a id="stuckLink" target="_top" rel="noreferrer">開けない時はこちら</a></p>
 <script>
 (function () {
-  var EXEC_URL = "https://script.google.com/macros/s/AKfycbwsoANxy7-t6Tup0O7iNcXLBEWJniD_9lA_NEfmS1ScHRlBwhzXMJtbf5K7wxRJVUOokQ/exec";
-  var STORE = "tehai-test";
-  var MESSAGE_TYPE = "tehai-admin-ticket";
+  if (window.top !== window.self) return;
+  var config = document.querySelector('meta[name="tehai-entry"]');
+  var EXEC_URL = config ? config.getAttribute("data-exec") : "";
+  var STORE = config ? config.getAttribute("data-store") : "";
+  var TICKET_MESSAGE = "tehai-admin-ticket";
+  var READY_MESSAGE = "tehai-arrangement-ready";
+  var READY_WAIT_MS = 25000;
   var HEX64 = /^[0-9a-f]{64}$/;
+  // origin だけでは絞れていない(他人の Apps Script の枠も同じ形の出どころになる)。守りは cameFrom(自分の枠の中から来たか)。末尾は $ で固定。
   var FRAME_ORIGIN = /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/;
   var TOKEN_KEY = STORE + ":token";
   var TICKET_KEY = STORE + ":ticket";
@@ -45,20 +55,17 @@
     }
   }
 
-  function takeTokenFromHash() {
-    var hash = window.location.hash || "";
-    if (hash === "" || hash === "#") return;
-    try {
-      window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    } catch (err) {
-      window.location.hash = "";
-    }
-    var match = /^#t=([0-9a-f]{64})$/.exec(hash);
-    if (!match) return;
-    if (read(TOKEN_KEY) !== match[1]) {
+  // #t= はアドレスに残す。iPhone の「ホーム画面に追加」はその時のアドレスをアイコンにし、アイコンの保存は Safari と別のため、
+  // # が無いとアイコンから開いた時にトークンが無い。# の後はサーバーへ送られない。トークンがアドレスにある危うさは、今までの國生さん専用のリンク(?atoken=)と同じ範囲。
+  function chooseToken() {
+    var match = /^#t=([0-9a-f]{64})$/.exec(window.location.hash || "");
+    var stored = read(TOKEN_KEY);
+    if (!match) return stored;
+    if (stored !== match[1]) {
       write(TICKET_KEY, null);
       write(TOKEN_KEY, match[1]);
     }
+    return match[1];
   }
 
   function cameFrom(frame, source) {
@@ -71,13 +78,18 @@
     return false;
   }
 
-  takeTokenFromHash();
-  var token = read(TOKEN_KEY);
-  if (token === null || !/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(EXEC_URL)) {
+  var token = chooseToken();
+  if (token === null || !/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(EXEC_URL) || !/^[a-z0-9-]+$/.test(STORE)) {
     document.getElementById("empty").hidden = false;
     return;
   }
   var ticket = read(TICKET_KEY);
+  var page = EXEC_URL + "?page=arrangement&atoken=" + token;
+  var stuck = document.getElementById("stuck");
+  document.getElementById("stuckLink").setAttribute("href", page);
+  var stuckTimer = window.setTimeout(function () {
+    stuck.hidden = false;
+  }, READY_WAIT_MS);
   var frame = document.createElement("iframe");
   frame.id = "frame";
   frame.title = document.title;
@@ -85,12 +97,18 @@
     if (!FRAME_ORIGIN.test(String(event.origin))) return;
     if (!cameFrom(frame, event.source)) return;
     var data = event.data;
-    if (!data || typeof data !== "object" || data.type !== MESSAGE_TYPE) return;
+    if (!data || typeof data !== "object") return;
+    if (data.type === READY_MESSAGE) {
+      window.clearTimeout(stuckTimer);
+      stuck.hidden = true;
+      return;
+    }
+    if (data.type !== TICKET_MESSAGE) return;
     if (typeof data.ticket !== "string" || !HEX64.test(data.ticket)) return;
     if (read(TOKEN_KEY) !== token) return;
     write(TICKET_KEY, data.ticket);
   });
-  frame.src = EXEC_URL + "?page=arrangement&atoken=" + token + (ticket ? "&aticket=" + ticket : "");
+  frame.src = page + (ticket ? "&aticket=" + ticket : "");
   document.body.appendChild(frame);
 })();
 </script>
