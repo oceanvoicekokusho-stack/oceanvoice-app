@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="手配管理(検証用の試し)">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>手配管理(検証用の試し)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; }
+  #frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+  #empty { font-family: sans-serif; padding: 24px; color: #333; }
+</style>
+</head>
+<body>
+<p id="empty" hidden>このページは専用のリンクから開いてください。</p>
+<script>
+(function () {
+  var EXEC_URL = "https://script.google.com/macros/s/AKfycbwsoANxy7-t6Tup0O7iNcXLBEWJniD_9lA_NEfmS1ScHRlBwhzXMJtbf5K7wxRJVUOokQ/exec";
+  var STORE = "tehai-test";
+  var MESSAGE_TYPE = "tehai-admin-ticket";
+  var HEX64 = /^[0-9a-f]{64}$/;
+  var FRAME_ORIGIN = /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/;
+  var TOKEN_KEY = STORE + ":token";
+  var TICKET_KEY = STORE + ":ticket";
+
+  function read(key) {
+    try {
+      var value = window.localStorage.getItem(key);
+      return typeof value === "string" && HEX64.test(value) ? value : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function write(key, value) {
+    try {
+      if (value === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+    } catch (err) {
+      return;
+    }
+  }
+
+  function takeTokenFromHash() {
+    var hash = window.location.hash || "";
+    if (hash === "" || hash === "#") return;
+    try {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    } catch (err) {
+      window.location.hash = "";
+    }
+    var match = /^#t=([0-9a-f]{64})$/.exec(hash);
+    if (!match) return;
+    if (read(TOKEN_KEY) !== match[1]) {
+      write(TICKET_KEY, null);
+      write(TOKEN_KEY, match[1]);
+    }
+  }
+
+  function cameFrom(frame, source) {
+    var w = source;
+    for (var i = 0; i < 6 && w; i++) {
+      if (w === frame.contentWindow) return true;
+      if (w === window || w === w.parent) return false;
+      w = w.parent;
+    }
+    return false;
+  }
+
+  takeTokenFromHash();
+  var token = read(TOKEN_KEY);
+  if (token === null || !/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(EXEC_URL)) {
+    document.getElementById("empty").hidden = false;
+    return;
+  }
+  var ticket = read(TICKET_KEY);
+  var frame = document.createElement("iframe");
+  frame.id = "frame";
+  frame.title = document.title;
+  window.addEventListener("message", function (event) {
+    if (!FRAME_ORIGIN.test(String(event.origin))) return;
+    if (!cameFrom(frame, event.source)) return;
+    var data = event.data;
+    if (!data || typeof data !== "object" || data.type !== MESSAGE_TYPE) return;
+    if (typeof data.ticket !== "string" || !HEX64.test(data.ticket)) return;
+    if (read(TOKEN_KEY) !== token) return;
+    write(TICKET_KEY, data.ticket);
+  });
+  frame.src = EXEC_URL + "?page=arrangement&atoken=" + token + (ticket ? "&aticket=" + ticket : "");
+  document.body.appendChild(frame);
+})();
+</script>
+</body>
+</html>
