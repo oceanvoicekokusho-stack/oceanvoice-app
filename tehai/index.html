@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ZVsYOmJhB7oyXBYGRNgOr588I9FgYwUmkx6WFqTLLzo='; style-src 'sha256-VEr0hzZIuYhapTBXTmDxpVtzzLmuuiahOUk1seEo5L8='; frame-src https://script.google.com; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="手配管理">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="tehai-entry" data-exec="https://script.google.com/macros/s/AKfycbw3Ngm3jyjeoWf9U_B-yOSMUq4-tsSBamjkglrNVA8o-t7dHj-2TD8xrl69GGtM24GWLg/exec" data-store="tehai">
+<title>手配管理</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; }
+  #frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+  #empty { font-family: sans-serif; padding: 24px; color: #333; }
+  #stuck { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1; margin: 0; padding: 16px; background: #fff8e1; border-top: 1px solid #e0c060; font-family: sans-serif; text-align: center; }
+  #stuck a { color: #0b57d0; font-size: 18px; }
+</style>
+</head>
+<body>
+<p id="empty" hidden>このページは専用のリンクから開いてください。</p>
+<p id="stuck" hidden><a id="stuckLink" target="_top" rel="noreferrer">開けない時はこちら</a></p>
+<script>
+(function () {
+  if (window.top !== window.self) return;
+  var config = document.querySelector('meta[name="tehai-entry"]');
+  var EXEC_URL = config ? config.getAttribute("data-exec") : "";
+  var STORE = config ? config.getAttribute("data-store") : "";
+  var TICKET_MESSAGE = "tehai-admin-ticket";
+  var READY_MESSAGE = "tehai-arrangement-ready";
+  var READY_WAIT_MS = 25000;
+  var HEX64 = /^[0-9a-f]{64}$/;
+  // origin だけでは絞れていない(他人の Apps Script の枠も同じ形の出どころになる)。守りは cameFrom(自分の枠の中から来たか)。末尾は $ で固定。
+  var FRAME_ORIGIN = /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/;
+  var TOKEN_KEY = STORE + ":token";
+  var TICKET_KEY = STORE + ":ticket";
+  // 出来事の記録(種類の符号だけ。値は入れない)。次に開く時に iframe のアドレスの &ediag= でサーバーへ渡し、サーバーは決まった語の一覧に照らして記録する(src/server/EntryDiag.ts)。
+  var DIAG_KEY = STORE + ":diag";
+  var DIAG_CODE = /^[a-z][a-z0-9]$/;
+  var DIAG_MAX = 12;
+  var diag = [];
+
+  function read(key) {
+    try {
+      var value = window.localStorage.getItem(key);
+      return typeof value === "string" && HEX64.test(value) ? value : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function write(key, value) {
+    try {
+      if (value === null) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
+      return window.localStorage.getItem(key) === value;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function storageWorks() {
+    var key = STORE + ":probe";
+    var ok = write(key, "1");
+    write(key, null);
+    return ok;
+  }
+
+  // 前に開いた時の出来事。読んだら消す(次の回は、この回の出来事だけを渡す)。
+  function takeLastDiag() {
+    var codes = [];
+    try {
+      var value = window.localStorage.getItem(DIAG_KEY);
+      window.localStorage.removeItem(DIAG_KEY);
+      if (typeof value !== "string" || value === "") return ["p0"];
+      value.split(".").forEach(function (code) {
+        if (DIAG_CODE.test(code) && codes.indexOf(code) < 0 && codes.length < DIAG_MAX) codes.push(code);
+      });
+    } catch (err) {
+      return ["p0"];
+    }
+    return codes.length > 0 ? codes : ["p0"];
+  }
+
+  function note(code) {
+    if (diag.indexOf(code) >= 0 || diag.length >= DIAG_MAX) return;
+    diag.push(code);
+    write(DIAG_KEY, diag.join("."));
+  }
+
+  // #t= はアドレスに残す。iPhone の「ホーム画面に追加」はその時のアドレスをアイコンにし、アイコンの保存は Safari と別のため、
+  // # が無いとアイコンから開いた時にトークンが無い。# の後はサーバーへ送られない。トークンがアドレスにある危うさは、今までの國生さん専用のリンク(?atoken=)と同じ範囲。
+  function chooseToken() {
+    var match = /^#t=([0-9a-f]{64})$/.exec(window.location.hash || "");
+    var stored = read(TOKEN_KEY);
+    if (!match) return stored;
+    if (stored !== match[1]) {
+      write(TICKET_KEY, null);
+      write(TOKEN_KEY, match[1]);
+    }
+    return match[1];
+  }
+
+  function cameFrom(frame, source) {
+    var w = source;
+    for (var i = 0; i < 6 && w; i++) {
+      if (w === frame.contentWindow) return true;
+      if (w === window || w === w.parent) return false;
+      w = w.parent;
+    }
+    return false;
+  }
+
+  var lastDiag = takeLastDiag();
+  var fromAddress = /^#t=[0-9a-f]{64}$/.test(window.location.hash || "");
+  var token = chooseToken();
+  if (token === null || !/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(EXEC_URL) || !/^[a-z0-9-]+$/.test(STORE)) {
+    document.getElementById("empty").hidden = false;
+    return;
+  }
+  var ticket = read(TICKET_KEY);
+  var page = EXEC_URL + "?page=arrangement&atoken=" + token;
+  var nowDiag = [fromAddress ? "ta" : "ts", ticket ? "kk" : "kn", storageWorks() ? "sp" : "sx"];
+  var stuck = document.getElementById("stuck");
+  document.getElementById("stuckLink").setAttribute("href", page);
+  var stuckTimer = window.setTimeout(function () {
+    stuck.hidden = false;
+  }, READY_WAIT_MS);
+  var frame = document.createElement("iframe");
+  frame.id = "frame";
+  frame.title = document.title;
+  window.addEventListener("message", function (event) {
+    if (!FRAME_ORIGIN.test(String(event.origin))) return note("xo");
+    if (!cameFrom(frame, event.source)) return note("xc");
+    var data = event.data;
+    if (!data || typeof data !== "object") return note("xy");
+    if (data.type === READY_MESSAGE) {
+      window.clearTimeout(stuckTimer);
+      stuck.hidden = true;
+      return note("pr");
+    }
+    if (data.type !== TICKET_MESSAGE) return note("xy");
+    if (typeof data.ticket !== "string" || !HEX64.test(data.ticket)) return note("xk");
+    if (read(TOKEN_KEY) !== token) return note("xt");
+    note(write(TICKET_KEY, data.ticket) ? "pw" : "pf");
+  });
+  frame.src = page + (ticket ? "&aticket=" + ticket : "") + "&ediag=" + nowDiag.concat(lastDiag).join(".");
+  document.body.appendChild(frame);
+})();
+</script>
+</body>
+</html>
